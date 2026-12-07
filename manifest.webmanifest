@@ -1,0 +1,11 @@
+{
+  "name": "IT Field Notes",
+  "short_name": "Field Notes",
+  "description": "Private local-first IT work notes",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6fa",
+  "theme_color": "#172033",
+  "icons": [{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
