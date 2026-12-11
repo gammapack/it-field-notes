@@ -22,6 +22,7 @@ button{border:0;border-radius:10px;padding:12px 15px;font:650 15px system-ui;cur
 .entry{border:1px solid var(--line);border-radius:12px;padding:13px;margin:9px 0;background:white}.entrytop{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}.entry strong{display:block}.pill{font-size:12px;background:var(--soft);color:#244a9b;padding:4px 8px;border-radius:99px;white-space:nowrap}.entry p{white-space:pre-wrap;margin:9px 0 0}.tree details{border:1px solid var(--line);border-radius:11px;margin:8px 0;background:#fff}.tree summary{padding:12px;cursor:pointer;font-weight:650}.tree .inside{padding:0 12px 10px}.searchrow{display:flex;gap:8px}.searchrow input{flex:1}
 footer{text-align:center;color:var(--muted);font-size:12px;padding:10px}
 hr{border:0;border-top:1px solid var(--line);margin:16px 0}.notice{background:#fff8e6;border:1px solid #f3dfaa;padding:11px;border-radius:10px;font-size:13px;color:#684b0a}
+.asset-row{display:flex;gap:8px;align-items:stretch}.asset-row input{min-width:0;flex:1}.scan-btn{white-space:nowrap;display:flex;align-items:center;gap:6px;background:#eaf0ff;color:#163f9d}.scanner-overlay{position:fixed;inset:0;background:#101828eF;z-index:20;display:flex;align-items:center;justify-content:center;padding:16px}.scanner-card{background:white;color:var(--ink);border-radius:16px;padding:16px;width:min(100%,520px);max-height:92vh;overflow:auto}.scanner-card h2{margin-bottom:8px}.scanner-video-wrap{background:#111;border-radius:12px;overflow:hidden;margin:12px 0;min-height:220px;display:flex;align-items:center}.scanner-video-wrap video{width:100%;max-height:55vh;object-fit:cover}.scanner-status{font-size:13px;color:var(--muted);min-height:20px}
 @media(max-width:520px){.grid{grid-template-columns:1fr}.full{grid-column:auto}.head{align-items:flex-start}.entrytop{display:block}.pill{display:inline-block;margin-top:6px}}
 </style>
 </head>
@@ -38,7 +39,7 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}.notice{background:#f
 <div><label for="building">Building</label><select id="building" required></select></div>
 <div><label for="floor">Floor</label><select id="floor" required></select></div>
 <div><label for="column">Nearest column</label><input id="column" placeholder="e.g. A14" autocomplete="off"></div>
-<div><label for="assetTag">Asset Tag (optional)</label><input id="assetTag" placeholder="e.g. ABC12345" autocomplete="off"></div>
+<div><label for="assetTag">Asset Tag (optional)</label><div class="asset-row"><input id="assetTag" placeholder="e.g. ABC12345" autocomplete="off"><button type="button" id="scanAssetBtn" class="scan-btn" aria-label="Scan asset tag barcode">▥ Scan</button></div></div>
 <div><label for="employeeNumber">Employee Number (optional)</label><input id="employeeNumber" placeholder="e.g. 123456" autocomplete="off" inputmode="numeric"></div>
 <div class="full"><label for="notes">Notes</label><textarea id="notes" required placeholder="What happened? What additional work or follow-up was requested?"></textarea></div>
 </div>
@@ -74,6 +75,15 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}.notice{background:#f
 <p class="muted" id="storageInfo"></p>
 </div>
 </section>
+<div id="scannerModal" class="scanner-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="scannerTitle">
+ <div class="scanner-card">
+  <h2 id="scannerTitle">Scan asset tag</h2>
+  <p class="muted">Hold the barcode inside the camera view. The first detected barcode will fill the Asset Tag field.</p>
+  <div class="scanner-video-wrap"><video id="scannerVideo" autoplay muted playsinline></video></div>
+  <p id="scannerStatus" class="scanner-status" aria-live="polite">Starting camera…</p>
+  <div class="actions"><button type="button" id="closeScannerBtn">Cancel</button></div>
+ </div>
+</div>
 <footer>IT Field Notes · Local-first edition</footer>
 </main>
 <script>
@@ -123,6 +133,15 @@ $('saveSettings').onclick=()=>{const buildings=listText('buildingList'),floors=l
 $('resetSettings').onclick=()=>{if(confirm('Restore the default buildings, floors, and categories? Your notes will not be deleted.')){settings={...defaults};saveSettingsLocal();loadSettingsUI();refreshForm()}};
 $('backupBtn').onclick=async()=>{const data={app:'IT Field Notes',version:2,exportedAt:new Date().toISOString(),settings,notes:await allNotes()};download(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}),'IT-Field-Notes-Backup.json')};
 $('restoreBtn').onclick=async()=>{const f=$('restoreFile').files[0];if(!f){alert('Choose a backup JSON file first.');return}try{const data=JSON.parse(await f.text());if(!Array.isArray(data.notes)||!data.settings)throw Error();if(!confirm(`Restore ${data.notes.length} notes? Existing notes with matching IDs will be replaced.`))return;settings={...defaults,...data.settings};saveSettingsLocal();for(const n of data.notes)if(n.id&&n.createdAt)await putNote(n);refreshForm();loadSettingsUI();alert('Backup restored.')}catch{alert('That file does not look like a valid IT Field Notes backup.')}};
+// Barcode scanner: use the browser's native BarcodeDetector where available; otherwise use ZXing.
+let scannerStream=null, scannerControls=null, scannerActive=false, scannerFrame=0;
+function setScannerStatus(message){$('scannerStatus').textContent=message}
+function stopScanner(){scannerActive=false;if(scannerFrame)cancelAnimationFrame(scannerFrame);scannerFrame=0;if(scannerControls){try{scannerControls.stop()}catch{}scannerControls=null}if(scannerStream){scannerStream.getTracks().forEach(t=>t.stop());scannerStream=null}const v=$('scannerVideo');if(v){v.pause();v.srcObject=null} }
+function closeScanner(){stopScanner();$('scannerModal').classList.add('hidden')}
+function acceptBarcode(value){const text=String(value||'').trim();if(!text)return;$('assetTag').value=text;closeScanner();$('assetTag').focus();setScannerStatus('Barcode scanned.')}
+async function startNativeBarcodeScanner(){const formats=['code_128','code_39','code_93','codabar','ean_13','ean_8','upc_a','upc_e','itf'];const supported=await BarcodeDetector.getSupportedFormats();const use=formats.filter(f=>supported.includes(f));if(!use.length)throw new Error('This browser does not support common 1D barcode formats. Try opening the app in the latest version of Chrome on Android.');const detector=new BarcodeDetector({formats:use});scannerStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'}}});const video=$('scannerVideo');video.srcObject=scannerStream;await video.play();setScannerStatus('Camera ready. Aim at the barcode.');scannerActive=true;const scan=async()=>{if(!scannerActive)return;try{const codes=await detector.detect(video);if(codes.length){acceptBarcode(codes[0].rawValue);return}}catch(e){setScannerStatus('Having trouble reading the barcode. Try moving closer or improving the lighting.')}if(scannerActive)scannerFrame=requestAnimationFrame(scan)};scannerFrame=requestAnimationFrame(scan)}
+async function openScanner(){if(!navigator.mediaDevices?.getUserMedia){alert('Camera scanning is not available in this browser. You can still enter the asset tag manually.');return}$('scannerModal').classList.remove('hidden');setScannerStatus('Requesting camera access…');try{if(!('BarcodeDetector'in window)||!BarcodeDetector.getSupportedFormats)throw new Error('Barcode scanning requires a recent version of Chrome on Android. You can still enter the asset tag manually.');await startNativeBarcodeScanner()}catch(error){stopScanner();setScannerStatus(error.name==='NotAllowedError'?'Camera permission was denied. Allow camera access in Chrome site settings, then try again.':(error.message||'Unable to start the camera. You can enter the asset tag manually.'));}}
+$('scanAssetBtn').onclick=openScanner;$('closeScannerBtn').onclick=closeScanner;$('scannerModal').addEventListener('click',e=>{if(e.target===$('scannerModal'))closeScanner()});document.addEventListener('visibilitychange',()=>{if(document.hidden&&!$('scannerModal').classList.contains('hidden'))closeScanner()});
 $('timestampPreview').textContent='Saved with current date and time automatically.';
 (async()=>{loadSettings();db=await openDB();refreshForm();loadSettingsUI();if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{})})();
 </script>
